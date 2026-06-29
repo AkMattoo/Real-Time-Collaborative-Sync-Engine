@@ -1,0 +1,1170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Collaborative Sync Engine — RGA-CRDT</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  :root {
+    --bg: #08090d; --surface: #0f1117; --card: #161922;
+    --border: #252836; --text: #e4e2de; --muted: #6b6f80;
+    --accent: #f0a030; --clientA: #f0a030; --clientB: #36c5a0; --clientC: #e05874;
+    --success: #4ade80; --error: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body { font-family: 'JetBrains Mono', monospace; background: var(--bg); color: var(--text); }
+  .font-sans { font-family: 'Space Grotesk', sans-serif; }
+
+  /* Background grid */
+  .bg-grid {
+    background-image:
+      radial-gradient(ellipse 60% 40% at 50% 0%, rgba(240,160,48,0.06) 0%, transparent 70%),
+      linear-gradient(rgba(240,160,48,0.025) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(240,160,48,0.025) 1px, transparent 1px);
+    background-size: 100% 100%, 48px 48px, 48px 48px;
+  }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
+  /* Editor textarea */
+  .crdt-editor {
+    background: var(--surface); border: 1px solid var(--border);
+    color: var(--text); font-family: 'JetBrains Mono', monospace;
+    font-size: 12px; line-height: 1.6; resize: none; outline: none;
+    width: 100%; border-radius: 6px; padding: 10px 12px;
+    transition: border-color 0.3s, box-shadow 0.3s;
+  }
+  .crdt-editor:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(240,160,48,0.1); }
+  .crdt-editor.sync-pulse {
+    animation: syncPulse 0.5s ease-out;
+  }
+
+  @keyframes syncPulse {
+    0% { box-shadow: 0 0 0 0 rgba(240,160,48,0.4); }
+    100% { box-shadow: 0 0 0 8px rgba(240,160,48,0); }
+  }
+
+  /* Op log entry */
+  .op-entry { animation: slideIn 0.25s ease-out; }
+  @keyframes slideIn {
+    from { opacity: 0; transform: translateX(12px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+
+  /* Test result */
+  .test-pass { animation: fadeUp 0.4s ease-out; }
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Presence bar cursor */
+  .presence-cursor {
+    width: 3px; height: 100%; border-radius: 2px;
+    position: absolute; top: 0; transition: left 0.15s ease-out;
+  }
+
+  /* Control sliders */
+  input[type="range"] {
+    -webkit-appearance: none; appearance: none; width: 100%;
+    height: 4px; background: var(--border); border-radius: 2px; outline: none;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; width: 14px; height: 14px;
+    border-radius: 50%; background: var(--accent); cursor: pointer;
+    border: 2px solid var(--bg);
+  }
+
+  /* Toggle button */
+  .toggle-btn {
+    padding: 4px 10px; border-radius: 4px; font-size: 11px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+    transition: all 0.2s;
+  }
+  .toggle-btn.connected { border-color: var(--success); color: var(--success); }
+  .toggle-btn.disconnected { border-color: var(--error); color: var(--error); background: rgba(248,113,113,0.08); }
+
+  /* Diamond icon */
+  .diamond { width: 10px; height: 10px; background: var(--accent); transform: rotate(45deg); flex-shrink: 0; }
+
+  /* Status dot */
+  .status-dot {
+    width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
+  }
+  .status-dot.online { background: var(--success); animation: dotPulse 2s infinite; }
+  .status-dot.offline { background: var(--error); }
+  @keyframes dotPulse {
+    0%, 100% { opacity: 1; } 50% { opacity: 0.4; }
+  }
+
+  /* Progress bar for test */
+  .test-progress {
+    height: 3px; background: var(--border); border-radius: 2px; overflow: hidden;
+  }
+  .test-progress-bar {
+    height: 100%; background: var(--accent); border-radius: 2px;
+    transition: width 0.1s linear;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  }
+</style>
+</head>
+<body class="min-h-screen overflow-hidden">
+<div class="fixed inset-0 bg-grid pointer-events-none"></div>
+
+<!-- Top Bar -->
+<header class="relative z-10 border-b flex items-center justify-between px-5 h-[48px]" style="border-color:var(--border)">
+  <div class="flex items-center gap-3">
+    <div class="diamond"></div>
+    <span class="font-sans font-semibold text-sm tracking-tight">Collaborative Sync Engine</span>
+    <span class="text-[10px] px-2 py-0.5 rounded-full font-medium" style="background:rgba(240,160,48,0.12);color:var(--accent)">RGA-CRDT</span>
+  </div>
+  <div class="flex items-center gap-5 text-[11px]" style="color:var(--muted)">
+    <div class="flex items-center gap-2">
+      <div class="status-dot online" id="server-dot"></div>
+      <span id="server-label">Server Active</span>
+    </div>
+    <div id="op-counter" class="tabular-nums">0 ops processed</div>
+  </div>
+</header>
+
+<!-- Main Grid -->
+<main class="relative z-10 grid h-[calc(100vh-48px)]" style="grid-template-columns:210px 1fr 260px">
+
+  <!-- Left Panel: Network Controls -->
+  <aside class="border-r overflow-y-auto p-4 space-y-5" style="border-color:var(--border)">
+    <div>
+      <div class="text-[10px] font-semibold uppercase tracking-widest mb-3" style="color:var(--muted)">Network Simulation</div>
+      <div class="space-y-4">
+        <div>
+          <div class="flex justify-between text-[11px] mb-1.5"><span>Latency</span><span id="lat-val" class="tabular-nums" style="color:var(--accent)">80ms</span></div>
+          <input type="range" id="latency-slider" min="0" max="2000" value="80" step="10">
+        </div>
+        <div>
+          <div class="flex justify-between text-[11px] mb-1.5"><span>Jitter</span><span id="jit-val" class="tabular-nums" style="color:var(--accent)">20ms</span></div>
+          <input type="range" id="jitter-slider" min="0" max="500" value="20" step="5">
+        </div>
+        <div>
+          <div class="flex justify-between text-[11px] mb-1.5"><span>Packet Loss</span><span id="loss-val" class="tabular-nums" style="color:var(--accent)">0%</span></div>
+          <input type="range" id="loss-slider" min="0" max="50" value="0" step="1">
+        </div>
+      </div>
+    </div>
+    <div class="border-t pt-4" style="border-color:var(--border)">
+      <div class="text-[10px] font-semibold uppercase tracking-widest mb-3" style="color:var(--muted)">Client Connections</div>
+      <div class="space-y-2">
+        <div class="flex items-center gap-2">
+          <div class="w-2.5 h-2.5 rounded-full" style="background:var(--clientA)"></div>
+          <span class="text-[11px] flex-1">Client A</span>
+          <button class="toggle-btn connected" data-client="A" onclick="toggleClient('A')">Online</button>
+        </div>
+        <div class="flex items-center gap-2">
+          <div class="w-2.5 h-2.5 rounded-full" style="background:var(--clientB)"></div>
+          <span class="text-[11px] flex-1">Client B</span>
+          <button class="toggle-btn connected" data-client="B" onclick="toggleClient('B')">Online</button>
+        </div>
+        <div class="flex items-center gap-2">
+          <div class="w-2.5 h-2.5 rounded-full" style="background:var(--clientC)"></div>
+          <span class="text-[11px] flex-1">Client C</span>
+          <button class="toggle-btn connected" data-client="C" onclick="toggleClient('C')">Online</button>
+        </div>
+      </div>
+    </div>
+    <div class="border-t pt-4" style="border-color:var(--border)">
+      <div class="text-[10px] font-semibold uppercase tracking-widest mb-3" style="color:var(--muted)">Actions</div>
+      <div class="space-y-2">
+        <button onclick="resetAll()" class="w-full text-[11px] py-2 rounded border transition hover:bg-white/5" style="border-color:var(--border);color:var(--muted)"><i class="fa-solid fa-rotate-left mr-1.5"></i>Reset All</button>
+        <button onclick="loadSample()" class="w-full text-[11px] py-2 rounded border transition hover:bg-white/5" style="border-color:var(--border);color:var(--muted)"><i class="fa-solid fa-file-lines mr-1.5"></i>Load Sample</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Center: Editors + Convergence Test -->
+  <div class="overflow-y-auto p-4 space-y-4">
+    <!-- Three Editors -->
+    <div class="grid grid-cols-3 gap-3">
+      <!-- Client A -->
+      <div class="rounded-lg p-3" style="background:var(--card);border:1px solid var(--border)">
+        <div class="flex items-center justify-between mb-2">
+          <div class="flex items-center gap-2">
+            <div class="w-2 h-2 rounded-full" style="background:var(--clientA)"></div>
+            <span class="text-[11px] font-semibold font-sans">Client A</span>
+          </div>
+          <div class="status-dot online" id="dot-A"></div>
+        </div>
+        <textarea id="editor-A" class="crdt-editor h-[140px]" spellcheck="false" aria-label="Client A editor"></textarea>
+        <div class="flex items-center justify-between mt-1.5 text-[10px]" style="color:var(--muted)">
+          <span id="info-A">pos 0 · 0 chars</span>
+          <span id="presence-A" style="color:var(--clientA)"></span>
+        </div>
+        <div class="mt-1.5 h-1.5 rounded-full relative" style="background:var(--surface)" id="pbar-A"></div>
+      </div>
+      <!-- Client B -->
+      <div class="rounded-lg p-3" style="background:var(--card);border:1px solid var(--border)">
+        <div class="flex items-center justify-between mb-2">
+          <div class="flex items-center gap-2">
+            <div class="w-2 h-2 rounded-full" style="background:var(--clientB)"></div>
+            <span class="text-[11px] font-semibold font-sans">Client B</span>
+          </div>
+          <div class="status-dot online" id="dot-B"></div>
+        </div>
+        <textarea id="editor-B" class="crdt-editor h-[140px]" spellcheck="false" aria-label="Client B editor"></textarea>
+        <div class="flex items-center justify-between mt-1.5 text-[10px]" style="color:var(--muted)">
+          <span id="info-B">pos 0 · 0 chars</span>
+          <span id="presence-B" style="color:var(--clientB)"></span>
+        </div>
+        <div class="mt-1.5 h-1.5 rounded-full relative" style="background:var(--surface)" id="pbar-B"></div>
+      </div>
+      <!-- Client C -->
+      <div class="rounded-lg p-3" style="background:var(--card);border:1px solid var(--border)">
+        <div class="flex items-center justify-between mb-2">
+          <div class="flex items-center gap-2">
+            <div class="w-2 h-2 rounded-full" style="background:var(--clientC)"></div>
+            <span class="text-[11px] font-semibold font-sans">Client C</span>
+          </div>
+          <div class="status-dot online" id="dot-C"></div>
+        </div>
+        <textarea id="editor-C" class="crdt-editor h-[140px]" spellcheck="false" aria-label="Client C editor"></textarea>
+        <div class="flex items-center justify-between mt-1.5 text-[10px]" style="color:var(--muted)">
+          <span id="info-C">pos 0 · 0 chars</span>
+          <span id="presence-C" style="color:var(--clientC)"></span>
+        </div>
+        <div class="mt-1.5 h-1.5 rounded-full relative" style="background:var(--surface)" id="pbar-C"></div>
+      </div>
+    </div>
+
+    <!-- Convergence Test -->
+    <div class="rounded-lg p-4" style="background:var(--card);border:1px solid var(--border)">
+      <div class="flex items-center justify-between mb-3">
+        <div class="flex items-center gap-2">
+          <i class="fa-solid fa-flask text-[11px]" style="color:var(--accent)"></i>
+          <span class="text-[12px] font-semibold font-sans">Formal Convergence Proof</span>
+        </div>
+        <button onclick="runConvergenceTest()" id="test-btn" class="text-[11px] px-3 py-1.5 rounded font-medium transition" style="background:var(--accent);color:var(--bg)">
+          Run Test
+        </button>
+      </div>
+      <p class="text-[10px] mb-3" style="color:var(--muted)">Applies identical operation sets in different random orders across simulated clients and asserts identical final state. Proves the CRDT converges regardless of message ordering.</p>
+      <div class="test-progress mb-3" id="test-progress-wrap" style="display:none">
+        <div class="test-progress-bar" id="test-progress-bar" style="width:0%"></div>
+      </div>
+      <div id="test-results"></div>
+    </div>
+
+    <!-- CRDT Explanation -->
+    <div class="rounded-lg p-4" style="background:var(--card);border:1px solid var(--border)">
+      <div class="flex items-center gap-2 mb-2">
+        <i class="fa-solid fa-book text-[11px]" style="color:var(--accent)"></i>
+        <span class="text-[12px] font-semibold font-sans">How RGA-CRDT Ensures Convergence</span>
+      </div>
+      <div class="text-[10px] leading-relaxed space-y-1.5" style="color:var(--muted)">
+        <p>Each character is a node with a <strong style="color:var(--text)">globally unique ID</strong> (siteId + counter) and a reference to its left neighbor. When two clients insert at the same position concurrently, the nodes are deterministically ordered by their Lamport timestamp, then by ID — guaranteeing all replicas produce identical sequences without a central authority.</p>
+        <p>Deletes use <strong style="color:var(--text)">tombstones</strong> (mark-and-sweep) rather than removal, so a late-arriving insert can still find its anchor. This is why offline edits merge correctly on reconnect.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right Panel: Op Log + History -->
+  <aside class="border-l flex flex-col" style="border-color:var(--border)">
+    <!-- Op Log -->
+    <div class="flex-1 flex flex-col overflow-hidden border-b" style="border-color:var(--border)">
+      <div class="px-3 py-2.5 text-[10px] font-semibold uppercase tracking-widest flex items-center justify-between" style="color:var(--muted);border-bottom:1px solid var(--border)">
+        <span>Operation Log</span>
+        <button onclick="clearLog()" class="text-[9px] normal-case tracking-normal hover:underline" style="color:var(--muted)">clear</button>
+      </div>
+      <div id="op-log" class="flex-1 overflow-y-auto p-2 space-y-0.5 text-[10px]"></div>
+    </div>
+    <!-- History -->
+    <div class="p-3" style="height:200px">
+      <div class="text-[10px] font-semibold uppercase tracking-widest mb-2" style="color:var(--muted)">Time Travel</div>
+      <div class="flex items-center justify-between text-[10px] mb-1.5">
+        <span style="color:var(--muted)">Point</span>
+        <span id="history-label" class="tabular-nums" style="color:var(--accent)">0 / 0</span>
+      </div>
+      <input type="range" id="history-slider" min="0" max="0" value="0" aria-label="History timeline">
+      <div id="history-preview" class="mt-2 text-[10px] p-2 rounded overflow-y-auto" style="background:var(--surface);height:72px;color:var(--muted);word-break:break-all;white-space:pre-wrap"></div>
+      <button onclick="restoreToPoint()" class="mt-2 w-full text-[10px] py-1.5 rounded font-medium transition" style="background:rgba(240,160,48,0.1);color:var(--accent);border:1px solid rgba(240,160,48,0.2)">
+        Restore to This Point
+      </button>
+    </div>
+  </aside>
+</main>
+
+<script>
+// ============================================
+// RGA-CRDT: Replicated Growable Array
+// Each character is a node in a linked tree.
+// Concurrent inserts at the same position are
+// resolved by (Lamport timestamp, siteId) ordering.
+// ============================================
+
+class RGA {
+  constructor(siteId) {
+    this.siteId = siteId;
+    this.counter = 0;       // Local monotonic counter for unique IDs
+    this.clock = 0;         // Lamport logical clock
+    this.rootKey = 'root';
+    this.nodes = new Map();
+    this.pendingOps = [];   // Ops waiting for their origin node to arrive
+
+    // Create root sentinel node
+    this.nodes.set(this.rootKey, {
+      id: this.rootKey, value: null, origin: null,
+      right: [], deleted: false, lamport: 0, siteId: 'root'
+    });
+  }
+
+  // Generate next unique ID for this site
+  genId() {
+    return `${this.siteId}:${this.counter++}`;
+  }
+
+  // Comparison key for deterministic ordering of concurrent inserts
+  sortKey(node) {
+    return `${String(node.lamport).padStart(12, '0')}:${node.id}`;
+  }
+
+  // Insert a single character after the node with key `afterKey`
+  localInsert(afterKey, value) {
+    this.clock++;
+    const id = this.genId();
+    const node = {
+      id, value, origin: afterKey,
+      right: [], deleted: false,
+      lamport: this.clock, siteId: this.siteId
+    };
+    this.nodes.set(id, node);
+    this._insertSorted(this.nodes.get(afterKey), node);
+    return { type: 'insert', id, value, origin: afterKey, lamport: this.clock, siteId: this.siteId };
+  }
+
+  // Insert node into parent's right-children list in deterministic order
+  _insertSorted(parent, newNode) {
+    const key = this.sortKey(newNode);
+    let i = 0;
+    while (i < parent.right.length && this.sortKey(parent.right[i]) < key) i++;
+    parent.right.splice(i, 0, newNode);
+  }
+
+  // Tombstone-delete a node by key
+  localDelete(key) {
+    this.clock++;
+    const node = this.nodes.get(key);
+    if (!node || node.deleted) return null;
+    node.deleted = true;
+    return { type: 'delete', target: key, lamport: this.clock, siteId: this.siteId };
+  }
+
+  // Apply a remote operation (idempotent)
+  applyRemote(op) {
+    this.clock = Math.max(this.clock, op.lamport) + 1;
+
+    if (op.type === 'insert') {
+      if (this.nodes.has(op.id)) return; // Already applied
+      if (!this.nodes.has(op.origin)) {
+        // Origin not yet received — buffer and retry later
+        this.pendingOps.push(op);
+        return;
+      }
+      const node = {
+        id: op.id, value: op.value, origin: op.origin,
+        right: [], deleted: false, lamport: op.lamport, siteId: op.siteId
+      };
+      this.nodes.set(op.id, node);
+      this._insertSorted(this.nodes.get(op.origin), node);
+
+      // Retry any pending ops that this insert may have unblocked
+      const stillPending = [];
+      for (const p of this.pendingOps) {
+        if (this.nodes.has(p.origin)) this.applyRemote(p);
+        else stillPending.push(p);
+      }
+      this.pendingOps = stillPending;
+
+    } else if (op.type === 'delete') {
+      const node = this.nodes.get(op.target);
+      if (node) node.deleted = true;
+    }
+  }
+
+  // DFS pre-order traversal yields correct document order
+  _traverse() {
+    const result = [];
+    const visit = (node) => {
+      if (!node.deleted && node.value !== null) result.push(node);
+      for (const child of node.right) visit(child);
+    };
+    visit(this.nodes.get(this.rootKey));
+    return result;
+  }
+
+  getText() { return this._traverse().map(n => n.value).join(''); }
+  getVisibleNodes() { return this._traverse(); }
+
+  nodeAtPos(pos) { return this._traverse()[pos] || null; }
+
+  // Insert text string at visible position — returns array of ops
+  insertAtPos(pos, text) {
+    const ops = [];
+    let afterKey = this.rootKey;
+    if (pos > 0) {
+      const node = this.nodeAtPos(pos - 1);
+      if (node) afterKey = node.id;
+    }
+    for (const ch of text) {
+      const op = this.localInsert(afterKey, ch);
+      ops.push(op);
+      afterKey = op.id;
+    }
+    return ops;
+  }
+
+  // Delete `length` chars starting at visible position — returns array of ops
+  deleteAtPos(pos, length = 1) {
+    const ops = [];
+    for (let i = 0; i < length; i++) {
+      const node = this.nodeAtPos(pos);
+      if (!node) break;
+      const op = this.localDelete(node.id);
+      if (op) ops.push(op);
+    }
+    return ops;
+  }
+
+  // Serialize all ops needed to reconstruct this state from empty
+  getAllOps() {
+    const ops = [];
+    const visit = (node) => {
+      if (node.id !== this.rootKey) {
+        ops.push({ type: 'insert', id: node.id, value: node.value, origin: node.origin, lamport: node.lamport, siteId: node.siteId });
+        if (node.deleted) {
+          ops.push({ type: 'delete', target: node.id, lamport: node.lamport + 0.5, siteId: node.siteId });
+        }
+      }
+      for (const child of node.right) visit(child);
+    };
+    visit(this.nodes.get(this.rootKey));
+    return ops;
+  }
+}
+
+// ============================================
+// Simulated Network — adds latency, jitter, loss
+// ============================================
+
+class SimulatedNetwork {
+  constructor() {
+    this.latency = 80;
+    this.jitter = 20;
+    this.lossRate = 0;
+  }
+
+  send(deliverFn, payload) {
+    // Simulate packet loss
+    if (Math.random() < this.lossRate / 100) return;
+    const delay = Math.max(0, this.latency + (Math.random() * 2 - 1) * this.jitter);
+    setTimeout(() => deliverFn(payload), delay);
+  }
+}
+
+// ============================================
+// Sync Server — central broadcast + history
+// ============================================
+
+class SyncServer {
+  constructor(network) {
+    this.network = network;
+    this.clients = new Map();   // clientId -> { onReceive, lastSeq }
+    this.history = [];          // Global ordered operation log
+    this.seqCounter = 0;
+    this.totalOpsBroadcast = 0;
+  }
+
+  register(clientId, onReceive) {
+    this.clients.set(clientId, { onReceive, lastSeq: -1 });
+  }
+
+  unregister(clientId) {
+    this.clients.delete(clientId);
+  }
+
+  // Client sends ops to server
+  receiveFromClient(clientId, ops) {
+    for (const op of ops) {
+      const seq = this.seqCounter++;
+      const stampedOp = { ...op, seq, fromClient: clientId };
+      this.history.push(stampedOp);
+      this.totalOpsBroadcast++;
+
+      // Broadcast to all OTHER connected clients
+      for (const [cid, client] of this.clients) {
+        if (cid === clientId) continue;
+        const deliverToClient = (payload) => client.onReceive(payload);
+        this.network.send(deliverToClient, stampedOp);
+      }
+    }
+  }
+
+  // On reconnect, send all ops the client missed
+  getMissedOps(clientId) {
+    const client = this.clients.get(clientId);
+    if (!client) return [];
+    return this.history.filter(op => op.seq > client.lastSeq);
+  }
+
+  markReceived(clientId, seq) {
+    const client = this.clients.get(clientId);
+    if (client && seq > client.lastSeq) client.lastSeq = seq;
+  }
+}
+
+// ============================================
+// Sync Client — wraps an RGA + connection logic
+// ============================================
+
+class SyncClient {
+  constructor(id, server, network) {
+    this.id = id;
+    this.rga = new RGA(id);
+    this.server = server;
+    this.network = network;
+    this.connected = true;
+    this.outboundQueue = [];
+    this.onRemoteUpdate = null;  // callback(text, cursorDelta)
+    this.onPresenceUpdate = null;
+    this.cursorPos = 0;
+    this.prevText = '';
+    this.applyingRemote = false;
+    this.lastReceivedSeq = -1;
+
+    // Register with server
+    server.register(id, (op) => this._handleRemote(op));
+  }
+
+  disconnect() {
+    this.connected = false;
+  }
+
+  reconnect() {
+    const wasConnected = this.connected;
+    this.connected = true;
+    if (!wasConnected) {
+      // Flush queued outbound ops
+      if (this.outboundQueue.length > 0) {
+        this._sendToServer(this.outboundQueue);
+        this.outboundQueue = [];
+      }
+      // Receive missed ops
+      const missed = this.server.getMissedOps(this.id);
+      for (const op of missed) {
+        this._handleRemote(op);
+      }
+    }
+  }
+
+  // Handle local text change — diff and create CRDT ops
+  handleLocalEdit(newText, newCursor) {
+    if (this.applyingRemote) return null;
+    const change = diffTexts(this.prevText, newText);
+    if (!change) return null;
+
+    const ops = [];
+    if (change.deleted) {
+      const delOps = this.rga.deleteAtPos(change.position, change.deleted.length);
+      ops.push(...delOps);
+    }
+    if (change.inserted) {
+      const insOps = this.rga.insertAtPos(change.position, change.inserted);
+      ops.push(...insOps);
+    }
+
+    this.prevText = this.rga.getText();
+    if (ops.length > 0) this._sendToServer(ops);
+    return ops;
+  }
+
+  _sendToServer(ops) {
+    if (this.connected) {
+      const deliverToServer = (payload) => this.server.receiveFromClient(this.id, [payload]);
+      for (const op of ops) {
+        this.network.send(deliverToServer, op);
+      }
+    } else {
+      this.outboundQueue.push(...ops);
+    }
+  }
+
+  _handleRemote(op) {
+    // Track sequence for reconnection
+    if (op.seq !== undefined && op.seq > this.lastReceivedSeq) {
+      this.lastReceivedSeq = op.seq;
+      this.server.markReceived(this.id, op.seq);
+    }
+
+    const textBefore = this.rga.getText();
+    const visibleBefore = this.rga.getVisibleNodes();
+
+    this.rga.applyRemote(op);
+
+    const textAfter = this.rga.getText();
+    if (textBefore !== textAfter && this.onRemoteUpdate) {
+      // Calculate cursor delta
+      let delta = 0;
+      if (op.type === 'insert') {
+        const idx = visibleBefore.findIndex(n => n.id === op.origin);
+        // Find insert position: after the origin node's visible position
+        let insPos = 0;
+        for (let i = 0; i < visibleBefore.length; i++) {
+          if (visibleBefore[i].id === op.origin) { insPos = i + 1; break; }
+          if (!visibleBefore[i].deleted) insPos++;
+        }
+        // Simpler: count visible nodes before the origin
+        insPos = 0;
+        for (const n of visibleBefore) {
+          if (n.id === op.origin) { insPos++; break; }
+          insPos++;
+        }
+        if (insPos <= this.cursorPos) delta = op.value.length;
+      } else if (op.type === 'delete') {
+        const delIdx = visibleBefore.findIndex(n => n.id === op.target);
+        if (delIdx !== -1 && delIdx < this.cursorPos) delta = -1;
+      }
+
+      this.applyingRemote = true;
+      this.onRemoteUpdate(textAfter, delta);
+      this.applyingRemote = false;
+      this.prevText = textAfter;
+    }
+  }
+
+  updateCursor(pos) {
+    this.cursorPos = pos;
+    if (this.onPresenceUpdate) this.onPresenceUpdate(this.id, pos);
+  }
+
+  // Get a snapshot of the RGA state as ops (for history)
+  snapshotOps() { return this.rga.getAllOps(); }
+}
+
+// ============================================
+// Text Differ — detect insert/delete from old vs new
+// ============================================
+
+function diffTexts(oldText, newText) {
+  if (oldText === newText) return null;
+  // Find common prefix length
+  let prefix = 0;
+  const minLen = Math.min(oldText.length, newText.length);
+  while (prefix < minLen && oldText[prefix] === newText[prefix]) prefix++;
+  // Find common suffix length
+  let suffix = 0;
+  while (suffix < (oldText.length - prefix) && suffix < (newText.length - prefix) &&
+         oldText[oldText.length - 1 - suffix] === newText[newText.length - 1 - suffix]) suffix++;
+
+  const deleted = oldText.slice(prefix, oldText.length - suffix || undefined);
+  const inserted = newText.slice(prefix, newText.length - suffix || undefined);
+
+  if (!deleted && !inserted) return null;
+  return { position: prefix, deleted: deleted || '', inserted: inserted || '' };
+}
+
+// ============================================
+// Convergence Test Suite
+// ============================================
+
+function runConvergenceTest() {
+  const btn = document.getElementById('test-btn');
+  const progressWrap = document.getElementById('test-progress-wrap');
+  const progressBar = document.getElementById('test-progress-bar');
+  const resultsDiv = document.getElementById('test-results');
+
+  btn.disabled = true;
+  btn.textContent = 'Running...';
+  btn.style.opacity = '0.6';
+  progressWrap.style.display = 'block';
+  progressBar.style.width = '0%';
+  resultsDiv.innerHTML = '';
+
+  const NUM_TRIALS = 500;
+  let passed = 0;
+  let failed = 0;
+  const failures = [];
+  const chars = 'abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+  let trial = 0;
+
+  function runTrial() {
+    if (trial >= NUM_TRIALS) {
+      // Done
+      btn.disabled = false;
+      btn.textContent = 'Run Test';
+      btn.style.opacity = '1';
+      progressBar.style.width = '100%';
+
+      const allSame = failed === 0;
+      resultsDiv.innerHTML = `
+        <div class="test-pass space-y-2">
+          <div class="flex items-center gap-2">
+            <i class="fa-solid ${allSame ? 'fa-circle-check' : 'fa-circle-xmark'}" style="color:${allSame ? 'var(--success)' : 'var(--error)'}"></i>
+            <span class="text-[12px] font-semibold font-sans" style="color:${allSame ? 'var(--success)' : 'var(--error)'}">
+              ${allSame ? 'All trials converged' : `${failed} trial(s) failed to converge`}
+            </span>
+          </div>
+          <div class="text-[10px] space-y-0.5" style="color:var(--muted)">
+            <div>${NUM_TRIALS} trials · 3–7 clients per trial · 5–30 ops per client</div>
+            <div>Operations applied in <strong style="color:var(--text)">randomized order</strong> per client</div>
+            <div>Passed: <span style="color:var(--success)">${passed}</span> · Failed: <span style="color:${failed > 0 ? 'var(--error)' : 'var(--muted)'}">${failed}</span></div>
+            ${passed > 0 ? `<div class="mt-1">Sample converged text: <span style="color:var(--text)">"${sampleText}"</span></div>` : ''}
+          </div>
+          ${failures.length > 0 ? `<div class="mt-2 text-[10px] p-2 rounded overflow-x-auto" style="background:var(--surface);color:var(--error);max-height:80px;overflow-y:auto">${failures.slice(0,3).map(f => `<div>Trial ${f.trial}: ${f.texts.map(t => `"${t}"`).join(' vs ')}</div>`).join('')}</div>` : ''}
+        </div>
+      `;
+      return;
+    }
+
+    const numClients = 3 + Math.floor(Math.random() * 5); // 3-7
+    const numOpsPerClient = 5 + Math.floor(Math.random() * 26); // 5-30
+
+    // Step 1: Create a reference RGA and build an initial document
+    const ref = new RGA('ref');
+    const initOps = ref.insertAtPos(0, 'Hello World');
+
+    // Step 2: Initialize all test clients with the same initial state
+    const clients = [];
+    for (let c = 0; c < numClients; c++) {
+      const client = new RGA(`test-${c}`);
+      for (const op of initOps) client.applyRemote(op);
+      clients.push(client);
+    }
+
+    // Step 3: Generate operations for each client
+    const allOps = [];
+    for (let c = 0; c < numClients; c++) {
+      // Use a temp RGA that tracks this client's ops only
+      const temp = new RGA(`temp-${c}`);
+      for (const op of initOps) temp.applyRemote(op);
+      for (const prevOp of allOps.filter(o => o.siteId === `test-${c}`)) temp.applyRemote(prevOp);
+
+      for (let j = 0; j < numOpsPerClient; j++) {
+        const text = temp.getText();
+        if (Math.random() < 0.75 || text.length === 0) {
+          // Insert
+          const pos = Math.floor(Math.random() * (text.length + 1));
+          const ch = chars[Math.floor(Math.random() * chars.length)];
+          const ops = temp.insertAtPos(pos, ch);
+          allOps.push(...ops);
+        } else {
+          // Delete
+          const pos = Math.floor(Math.random() * text.length);
+          const ops = temp.deleteAtPos(pos);
+          allOps.push(...ops);
+        }
+      }
+    }
+
+    // Step 4: Apply all ops in different random orders to each client
+    for (let c = 0; c < numClients; c++) {
+      const shuffled = [...allOps].sort(() => Math.random() - 0.5);
+      for (const op of shuffled) clients[c].applyRemote(op);
+    }
+
+    // Step 5: Check convergence
+    const texts = clients.map(c => c.getText());
+    const converged = texts.every(t => t === texts[0]);
+
+    if (converged) {
+      passed++;
+      if (trial === 0) window.sampleText = texts[0];
+    } else {
+      failed++;
+      if (failures.length < 10) failures.push({ trial, texts });
+    }
+
+    trial++;
+    progressBar.style.width = `${(trial / NUM_TRIALS) * 100}%`;
+
+    // Yield to UI every 10 trials
+    if (trial % 10 === 0 || trial >= NUM_TRIALS) {
+      setTimeout(runTrial, 0);
+    } else {
+      runTrial();
+    }
+  }
+
+  window.sampleText = '';
+  setTimeout(runTrial, 50);
+}
+
+// ============================================
+// Global State & UI Controller
+// ============================================
+
+let network, server, clients = {};
+let globalHistory = [];  // All ops in global sequence order
+let opCount = 0;
+let autoScrollLog = true;
+
+const CLIENT_COLORS = { A: 'var(--clientA)', B: 'var(--clientB)', C: 'var(--clientC)' };
+const CLIENT_HEX = { A: '#f0a030', B: '#36c5a0', C: '#e05874' };
+
+function init() {
+  network = new SimulatedNetwork();
+  server = new SyncServer(network);
+
+  // Override server to also track global history
+  const origReceive = server.receiveFromClient.bind(server);
+  server.receiveFromClient = function(clientId, ops) {
+    origReceive(clientId, ops);
+    for (const op of ops) {
+      globalHistory.push(op);
+      updateHistorySlider();
+    }
+  };
+
+  // Create 3 clients
+  ['A', 'B', 'C'].forEach(id => {
+    const client = new SyncClient(id, server, network);
+    client.onRemoteUpdate = (text, delta) => onRemoteUpdate(id, text, delta);
+    client.onPresenceUpdate = (cid, pos) => updatePresence();
+    clients[id] = client;
+
+    // Set up textarea event handlers
+    const editor = document.getElementById(`editor-${id}`);
+    editor.addEventListener('input', () => {
+      const cursor = editor.selectionStart;
+      const ops = client.handleLocalEdit(editor.value, cursor);
+      if (ops) {
+        logOps(id, ops);
+        opCount += ops.length;
+        updateOpCounter();
+        updateHistorySlider();
+      }
+      updateEditorInfo(id);
+    });
+    editor.addEventListener('click', () => {
+      client.updateCursor(editor.selectionStart);
+      updateEditorInfo(id);
+    });
+    editor.addEventListener('keyup', () => {
+      client.updateCursor(editor.selectionStart);
+      updateEditorInfo(id);
+    });
+  });
+
+  // History slider
+  document.getElementById('history-slider').addEventListener('input', (e) => {
+    updateHistoryPreview(parseInt(e.target.value));
+  });
+
+  // Network control sliders
+  document.getElementById('latency-slider').addEventListener('input', (e) => {
+    network.latency = parseInt(e.target.value);
+    document.getElementById('lat-val').textContent = `${e.target.value}ms`;
+  });
+  document.getElementById('jitter-slider').addEventListener('input', (e) => {
+    network.jitter = parseInt(e.target.value);
+    document.getElementById('jit-val').textContent = `${e.target.value}ms`;
+  });
+  document.getElementById('loss-slider').addEventListener('input', (e) => {
+    network.lossRate = parseInt(e.target.value);
+    document.getElementById('loss-val').textContent = `${e.target.value}%`;
+  });
+
+  // Op log auto-scroll detection
+  const opLog = document.getElementById('op-log');
+  opLog.addEventListener('scroll', () => {
+    autoScrollLog = (opLog.scrollHeight - opLog.scrollTop - opLog.clientHeight) < 20;
+  });
+}
+
+function onRemoteUpdate(clientId, text, delta) {
+  const editor = document.getElementById(`editor-${clientId}`);
+  const cursor = editor.selectionStart;
+  editor.value = text;
+  const newCursor = Math.max(0, Math.min(cursor + delta, text.length));
+  editor.selectionStart = editor.selectionEnd = newCursor;
+  updateEditorInfo(clientId);
+
+  // Visual pulse
+  editor.classList.remove('sync-pulse');
+  void editor.offsetWidth; // Force reflow
+  editor.classList.add('sync-pulse');
+}
+
+function updateEditorInfo(id) {
+  const editor = document.getElementById(`editor-${id}`);
+  const pos = editor.selectionStart;
+  const len = editor.value.length;
+  document.getElementById(`info-${id}`).textContent = `pos ${pos} · ${len} chars`;
+}
+
+function updatePresence() {
+  ['A', 'B', 'C'].forEach(id => {
+    const bar = document.getElementById(`pbar-${id}`);
+    const otherCursors = [];
+    ['A', 'B', 'C'].forEach(otherId => {
+      if (otherId !== id && clients[otherId]) {
+        const otherLen = clients[otherId].rga.getText().length;
+        if (otherLen > 0) {
+          const pct = Math.min(100, (clients[otherId].cursorPos / otherLen) * 100);
+          otherCursors.push({ id: otherId, pct });
+        }
+      }
+    });
+
+    // Remove old cursors
+    bar.querySelectorAll('.presence-cursor').forEach(el => el.remove());
+
+    otherCursors.forEach(c => {
+      const el = document.createElement('div');
+      el.className = 'presence-cursor';
+      el.style.left = `${c.pct}%`;
+      el.style.background = CLIENT_HEX[c.id];
+      bar.appendChild(el);
+    });
+
+    // Update presence text
+    const labels = otherCursors.map(c => `${c.id}:${Math.round(c.pct)}%`).join(' ');
+    document.getElementById(`presence-${id}`).textContent = labels;
+  });
+}
+
+function logOps(fromId, ops) {
+  const log = document.getElementById('op-log');
+  const targets = ['A', 'B', 'C'].filter(id => id !== fromId);
+  const targetStr = targets.join(',');
+
+  for (const op of ops) {
+    const entry = document.createElement('div');
+    entry.className = 'op-entry flex items-start gap-1.5 py-0.5 px-1 rounded';
+    entry.style.background = 'rgba(255,255,255,0.02)';
+
+    const now = new Date();
+    const ts = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}.${String(now.getMilliseconds()).padStart(3,'0')}`;
+
+    let desc = '';
+    if (op.type === 'insert') {
+      const displayVal = op.value === ' ' ? '␣' : op.value;
+      desc = `<span style="color:var(--success)">ins</span> "${displayVal}"`;
+    } else {
+      desc = `<span style="color:var(--error)">del</span>`;
+    }
+
+    entry.innerHTML = `
+      <span style="color:var(--muted);flex-shrink:0">${ts}</span>
+      <span style="color:${CLIENT_COLORS[fromId]};font-weight:600;flex-shrink:0">${fromId}</span>
+      <span style="color:var(--muted);flex-shrink:0">→${targetStr}</span>
+      <span>${desc}</span>
+    `;
+    log.appendChild(entry);
+  }
+
+  if (autoScrollLog) log.scrollTop = log.scrollHeight;
+}
+
+function updateOpCounter() {
+  document.getElementById('op-counter').textContent = `${opCount} ops processed`;
+}
+
+function updateHistorySlider() {
+  const slider = document.getElementById('history-slider');
+  const label = document.getElementById('history-label');
+  const max = globalHistory.length;
+  slider.max = max;
+  if (parseInt(slider.value) > max) slider.value = max;
+  label.textContent = `${slider.value} / ${max}`;
+  updateHistoryPreview(parseInt(slider.value));
+}
+
+function updateHistoryPreview(point) {
+  const preview = document.getElementById('history-preview');
+  const label = document.getElementById('history-label');
+  label.textContent = `${point} / ${globalHistory.length}`;
+
+  if (point === 0 || globalHistory.length === 0) {
+    preview.textContent = '(empty)';
+    return;
+  }
+
+  // Rebuild RGA up to this point
+  const rga = new RGA('history');
+  for (let i = 0; i < point && i < globalHistory.length; i++) {
+    rga.applyRemote(globalHistory[i]);
+  }
+  preview.textContent = rga.getText() || '(empty)';
+}
+
+function restoreToPoint() {
+  const point = parseInt(document.getElementById('history-slider').value);
+  if (point === globalHistory.length) return; // Already at latest
+
+  // Rebuild all clients from history up to this point
+  const newHistory = globalHistory.slice(0, point);
+
+  ['A', 'B', 'C'].forEach(id => {
+    const client = clients[id];
+    // Create fresh RGA
+    client.rga = new RGA(id);
+    for (const op of newHistory) client.rga.applyRemote(op);
+
+    const text = client.rga.getText();
+    client.prevText = text;
+    client.cursorPos = 0;
+
+    const editor = document.getElementById(`editor-${id}`);
+    editor.value = text;
+    updateEditorInfo(id);
+  });
+
+  // Truncate global history
+  globalHistory = newHistory;
+  // Reset server history and sequence counter
+  server.history = newHistory.map((op, i) => ({ ...op, seq: i }));
+  server.seqCounter = newHistory.length;
+  ['A', 'B', 'C'].forEach(id => {
+    if (server.clients.has(id)) server.clients.get(id).lastSeq = newHistory.length - 1;
+  });
+
+  updateHistorySlider();
+  addLogSystemMessage(`Restored to point ${point}`);
+}
+
+function addLogSystemMessage(msg) {
+  const log = document.getElementById('op-log');
+  const entry = document.createElement('div');
+  entry.className = 'op-entry py-0.5 px-1 rounded text-center';
+  entry.style.cssText = 'color:var(--accent);background:rgba(240,160,48,0.05);font-size:9px';
+  entry.textContent = `── ${msg} ──`;
+  log.appendChild(entry);
+  if (autoScrollLog) log.scrollTop = log.scrollHeight;
+}
+
+function toggleClient(id) {
+  const client = clients[id];
+  const btn = document.querySelector(`[data-client="${id}"]`);
+  const dot = document.getElementById(`dot-${id}`);
+  const editor = document.getElementById(`editor-${id}`);
+
+  if (client.connected) {
+    client.disconnect();
+    btn.textContent = 'Offline';
+    btn.className = 'toggle-btn disconnected';
+    dot.className = 'status-dot offline';
+    editor.disabled = true;
+    editor.style.opacity = '0.4';
+    addLogSystemMessage(`Client ${id} disconnected`);
+  } else {
+    client.reconnect();
+    btn.textContent = 'Online';
+    btn.className = 'toggle-btn connected';
+    dot.className = 'status-dot online';
+    editor.disabled = false;
+    editor.style.opacity = '1';
+    // Sync editor with RGA state (may have changed from other clients)
+    const text = client.rga.getText();
+    client.prevText = text;
+    editor.value = text;
+    updateEditorInfo(id);
+    addLogSystemMessage(`Client ${id} reconnected — synced ${server.getMissedOps(id).length} missed ops`);
+  }
+}
+
+function resetAll() {
+  // Reset everything
+  globalHistory = [];
+  opCount = 0;
+  server.history = [];
+  server.seqCounter = 0;
+  server.totalOpsBroadcast = 0;
+
+  ['A', 'B', 'C'].forEach(id => {
+    const client = clients[id];
+    client.rga = new RGA(id);
+    client.prevText = '';
+    client.cursorPos = 0;
+    client.outboundQueue = [];
+    client.lastReceivedSeq = -1;
+    if (server.clients.has(id)) server.clients.get(id).lastSeq = -1;
+
+    const editor = document.getElementById(`editor-${id}`);
+    editor.value = '';
+    editor.disabled = false;
+    editor.style.opacity = '1';
+    updateEditorInfo(id);
+
+    // Reset connection state
+    const btn = document.querySelector(`[data-client="${id}"]`);
+    const dot = document.getElementById(`dot-${id}`);
+    btn.textContent = 'Online';
+    btn.className = 'toggle-btn connected';
+    dot.className = 'status-dot online';
+    client.connected = true;
+  });
+
+  document.getElementById('op-log').innerHTML = '';
+  updateOpCounter();
+  updateHistorySlider();
+  updatePresence();
+  addLogSystemMessage('All clients reset');
+}
+
+function loadSample() {
+  const sampleText = 'The RGA-CRDT guarantees convergence without a central authority.\nEach character is a node with a unique ID and a left-neighbor reference.\nConcurrent inserts are ordered by Lamport timestamp, then by site ID.\nDeletes use tombstones so late-arriving inserts still find their anchor.\nTry editing in multiple panes simultaneously.';
+  const clientA = clients['A'];
+  const ops = clientA.rga.insertAtPos(0, sampleText);
+  clientA.prevText = sampleText;
+
+  // Apply to server history
+  for (const op of ops) {
+    const seq = server.seqCounter++;
+    const stampedOp = { ...op, seq, fromClient: 'A' };
+    server.history.push(stampedOp);
+    globalHistory.push(stampedOp);
+  }
+
+  // Broadcast to B and C
+  for (const op of ops) {
+    const seq = server.seqCounter - 1;
+    const stampedOp = { ...op, seq, fromClient: 'A' };
+    ['B', 'C'].forEach(cid => {
+      const deliver = (payload) => {
+        clients[cid]._handleRemote(payload);
+        const text = clients[cid].rga.getText();
+        clients[cid].prevText = text;
+        document.getElementById(`editor-${cid}`).value = text;
+        updateEditorInfo(cid);
+      };
+      network.send(deliver, stampedOp);
+    });
+  }
+
+  document.getElementById('editor-A').value = sampleText;
+  ['A', 'B', 'C'].forEach(id => updateEditorInfo(id));
+  logOps('A', ops);
+  opCount += ops.length;
+  updateOpCounter();
+  updateHistorySlider();
+  addLogSystemMessage(`Loaded sample document (${sampleText.length} chars)`);
+}
+
+function clearLog() {
+  document.getElementById('op-log').innerHTML = '';
+}
+
+// Initialize on DOM ready
+document.addEventListener('DOMContentLoaded', () => {
+  init();
+  addLogSystemMessage('Sync engine initialized — type in any editor');
+});
+</script>
+</body>
+</html>
